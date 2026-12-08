@@ -1,0 +1,23 @@
+name: ci
+
+# Syntax checks only: the files are configs, so there is nothing to run.
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: zsh syntax
+        run: |
+          sudo apt-get install -y -qq zsh >/dev/null
+          zsh -n .zshrc
+
+      - name: shellcheck
+        run: shellcheck .config/tmux/battery-status.sh
+
+      - name: gitconfig parses
+        run: git config -f .gitconfig --list >/dev/null
