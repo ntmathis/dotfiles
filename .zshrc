@@ -1,7 +1,12 @@
 # Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
 # Initialization code that may require console input (password prompts, [y/n]
 # confirmations, etc.) must go above this block; everything else may go below.
-if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+#
+# Only with a real tty. The instant prompt restores p10k's saved option state and
+# starts gitstatus, both of which need zle and a controlling terminal; under a
+# no-tty shell such as `zsh -i -c` they print "can't change option: monitor" and
+# "gitstatus failed to initialize". Real terminals are unaffected.
+if [[ -t 0 && -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
   source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
@@ -13,7 +18,23 @@ plugins=(
   zsh-syntax-highlighting
 )
 
+# Everything from here to the end of the file except PATH setup is interactive-
+# only: oh-my-zsh, p10k, fzf, keybindings, aliases and helpers. Agent shells run
+# `zsh -c` non-interactively and should stay fast and silent, so they skip it.
+# Keep PATH changes (below) outside the guard: non-interactive shells need them.
+if [[ -o interactive ]]; then
+
+# gitstatus starts a daemon and hooks zle, so it cannot initialize without a
+# controlling tty: under a no-tty shell such as `zsh -i -c` it prints "gitstatus
+# failed to initialize", and p10k's `setopt monitor` fails for the same reason.
+# Disable gitstatus only for those shells; real terminals keep the prompt's git
+# info. This has to be set before the p10k theme is sourced, because p10k reads
+# the flag into _POWERLEVEL9K_DISABLE_GITSTATUS as it loads.
+[[ -t 0 ]] || POWERLEVEL9K_DISABLE_GITSTATUS=true
+
 source $ZSH/oh-my-zsh.sh
+
+fi
 
 # path
 # PATH setup: Homebrew, ~/.local/bin, nvm, bun.
@@ -24,10 +45,82 @@ export PATH="/usr/local/sbin:$PATH"
 export PATH="/opt/homebrew/sbin:$PATH"
 export PATH="$PATH:$HOME/.local/bin"
 
-# NVM loads slowly; keep it here so anything later can call `nvm use`.
+# NVM loads slowly (it is the single biggest cost in interactive startup), so we
+# never source it eagerly. Instead:
+#   1. put the default node's bin dir on PATH directly, so `node`, `npm`, `npx`,
+#      `pi` and `paseo` work in every shell without nvm being loaded, and
+#   2. define a `nvm` stub that sources nvm.sh on first call, then re-invokes
+#      itself so the real `nvm` takes over for the rest of the session.
 export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
+
+_nvm_default_node_bin() {
+  local alias_file="$NVM_DIR/alias/default" version
+  [[ -r $alias_file ]] || return 1
+  version="$(<"$alias_file")"
+  version="${version//[[:space:]]/}"
+  [[ -n $version ]] || return 1
+
+  # The alias may be a full version with or without a leading `v` (e.g.
+  # `v22.23.1` or `22.23.1`), a bare major/ major.minor (`22`, `22.14`), or a
+  # name like `lts/*` or `node`. Resolve each case against the installed dirs.
+  local -a installed
+  installed=( "$NVM_DIR"/versions/node/v*(N/on) )
+  (( $#installed )) || return 1
+
+  local match
+  case "$version" in
+    v*)
+      # Numeric after the `v`: exact, then dotted-prefix (`v22` / `v22.14`).
+      if [[ ${version#v} == [0-9]* ]]; then
+        for match in "${installed[@]}"; do
+          [[ ${match:t} == "$version" ]] && { print -r -- "$match/bin"; return 0 }
+        done
+        for match in ${(Oa)installed}; do
+          [[ ${match:t} == "$version".* ]] && { print -r -- "$match/bin"; return 0 }
+        done
+      fi
+      ;;
+    [0-9]*)
+      # Numeric alias: exact, then dotted-prefix (`22` -> v22.*), newest wins.
+      for match in "${installed[@]}"; do
+        [[ ${match:t} == "v$version" ]] && { print -r -- "$match/bin"; return 0 }
+      done
+      for match in ${(Oa)installed}; do
+        [[ ${match:t} == "v$version".* ]] && { print -r -- "$match/bin"; return 0 }
+      done
+      ;;
+  esac
+
+  # Unresolvable alias (an LTS codename, or a version that is not installed):
+  # fall back to the newest installed node so something is still on PATH.
+  match=${(Oa)installed[1]}
+  [[ -n $match ]] && { print -r -- "$match/bin"; return 0 }
+  return 1
+}
+
+if _nvm_default_node_bin_dir=$(_nvm_default_node_bin); then
+  case ":$PATH:" in
+    *":$_nvm_default_node_bin_dir:"*) ;;
+    *) export PATH="$_nvm_default_node_bin_dir:$PATH" ;;
+  esac
+fi
+unset _nvm_default_node_bin_dir
+unfunction _nvm_default_node_bin
+
+# First call to `nvm` sources the real nvm, then re-runs the original command.
+nvm() {
+  unfunction nvm
+  if [ -s "$NVM_DIR/nvm.sh" ]; then
+    \. "$NVM_DIR/nvm.sh"
+    [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
+    nvm "$@"
+  else
+    print -u2 "nvm: $NVM_DIR/nvm.sh not found"
+    return 1
+  fi
+}
+
+if [[ -o interactive ]]; then
 
 # bun
 [ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
@@ -56,8 +149,9 @@ alias {img-ansi,chafa-ansi,chafa-ios,img-ios}='chafa -f symbols --scale 1.0'
 alias lg='lazygit'
 alias list_ports='lsof -nP +c 15 | grep LISTEN'
 
-# fzf setup:
-source <(fzf --zsh)
+# fzf setup: only with a real tty. Without one (e.g. `zsh -i -c`) fzf's zsh
+# integration tries to restore zle options and prints "can't change option" noise.
+[[ -t 0 ]] && source <(fzf --zsh)
 
 # keys & history
 # Up/Down search history for lines starting with the text left of the cursor.
@@ -149,5 +243,8 @@ source $ZSH_CUSTOM/themes/powerlevel10k/powerlevel10k.zsh-theme
 typeset -g POWERLEVEL9K_INSTANT_PROMPT=quiet
 RPROMPT=''
 
+fi  # [[ -o interactive ]]
+
 # Machine-local overrides and secrets (never exported).
+# Sourced for every shell: .zshrc.local sets secrets that agent shells need too.
 [[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
