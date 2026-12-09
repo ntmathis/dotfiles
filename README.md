@@ -2,7 +2,7 @@
 
 My shell, tmux, and git setup for macOS. Symlink what you want.
 
-![Ghostty running zsh with the Powerlevel10k prompt and fastfetch](https://github.com/user-attachments/assets/aae1f8a7-a6b6-436a-82ed-69392e9b7cb0)
+![Ghostty running zsh with a two-line prompt and fastfetch](https://github.com/user-attachments/assets/aae1f8a7-a6b6-436a-82ed-69392e9b7cb0)
 
 ## Files
 

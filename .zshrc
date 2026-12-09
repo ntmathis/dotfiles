@@ -1,15 +1,3 @@
-# Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
-# Initialization code that may require console input (password prompts, [y/n]
-# confirmations, etc.) must go above this block; everything else may go below.
-#
-# Only with a real tty. The instant prompt restores p10k's saved option state and
-# starts gitstatus, both of which need zle and a controlling terminal; under a
-# no-tty shell such as `zsh -i -c` they print "can't change option: monitor" and
-# "gitstatus failed to initialize". Real terminals are unaffected.
-if [[ -t 0 && -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
-  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
-fi
-
 export ZSH="$HOME/.oh-my-zsh"
 export ZSH_CUSTOM="$ZSH/custom"
 
@@ -18,26 +6,27 @@ plugins=(
   zsh-syntax-highlighting
 )
 
+# No update check at startup (it costs ~40ms per shell); run `omz update` instead.
+zstyle ':omz:update' mode disabled
+
+# Skip oh-my-zsh's `ls` color probe (~75ms): ls is aliased to lsd below.
+DISABLE_LS_COLORS=true
+
 # Everything from here to the end of the file except PATH setup is interactive-
-# only: oh-my-zsh, p10k, fzf, keybindings, aliases and helpers. Agent shells run
+# only: oh-my-zsh, the prompt, fzf, keybindings, aliases and helpers. Agent shells run
 # `zsh -c` non-interactively and should stay fast and silent, so they skip it.
 # Keep PATH changes (below) outside the guard: non-interactive shells need them.
 if [[ -o interactive ]]; then
-
-# gitstatus starts a daemon and hooks zle, so it cannot initialize without a
-# controlling tty: under a no-tty shell such as `zsh -i -c` it prints "gitstatus
-# failed to initialize", and p10k's `setopt monitor` fails for the same reason.
-# Disable gitstatus only for those shells; real terminals keep the prompt's git
-# info. This has to be set before the p10k theme is sourced, because p10k reads
-# the flag into _POWERLEVEL9K_DISABLE_GITSTATUS as it loads.
-[[ -t 0 ]] || POWERLEVEL9K_DISABLE_GITSTATUS=true
 
 source $ZSH/oh-my-zsh.sh
 
 fi
 
-# path
 # PATH setup: Homebrew, ~/.local/bin, nvm, bun.
+
+# Keep PATH entries unique: .zshenv, .zprofile and `reload` all add some of the
+# same dirs. On a repeat, zsh keeps the first occurrence.
+typeset -U path
 
 # Homebrew (Apple Silicon first, then Intel).
 export PATH="/opt/homebrew/bin:$PATH"
@@ -120,12 +109,14 @@ nvm() {
   fi
 }
 
-if [[ -o interactive ]]; then
-
 # bun
-[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
+
+if [[ -o interactive ]]; then
+
+# bun completions
+[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
 
 # aliases
 # Modern CLI aliases and interactive shell tweaks.
@@ -143,7 +134,6 @@ alias lla='lsd -la --group-dirs first'
 alias lt='lsd --tree --group-dirs first'
 
 alias img='chafa --scale 1.0'
-alias img-ansi='chafa -f symbols --scale 1.0'
 alias {img-ansi,chafa-ansi,chafa-ios,img-ios}='chafa -f symbols --scale 1.0'
 
 alias lg='lazygit'
@@ -155,9 +145,16 @@ alias list_ports='lsof -nP +c 15 | grep LISTEN'
 
 # keys & history
 # Up/Down search history for lines starting with the text left of the cursor.
+# The *-line-or-beginning-search widgets put the cursor at the end of the
+# recalled line (history-beginning-search-* left it mid-line, so Left/Right
+# edited from an odd spot) and keep the first press's prefix while you cycle.
+# In a multi-line buffer they move between lines first.
 # Bind both normal (^[[A) and application (^[OA) arrow sequences.
-bindkey '^[[A' history-beginning-search-backward; bindkey '^[OA' history-beginning-search-backward
-bindkey '^[[B' history-beginning-search-forward;  bindkey '^[OB' history-beginning-search-forward
+autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
+zle -N up-line-or-beginning-search
+zle -N down-line-or-beginning-search
+bindkey '^[[A' up-line-or-beginning-search;   bindkey '^[OA' up-line-or-beginning-search
+bindkey '^[[B' down-line-or-beginning-search; bindkey '^[OB' down-line-or-beginning-search
 
 # Force steady block cursor (overrides oh-my-zsh and Ghostty shell integration).
 # Keep zle-line-init a plain widget, not add-zle-hook-widget: Ghostty wraps a
@@ -169,19 +166,19 @@ zle-line-init() { _fix_cursor; }
 zle -N zle-line-init
 
 # git
-# Add a git checkout fallback between main and master: when the requested
+# Add a git checkout/switch fallback between main and master: when the requested
 # default branch does not exist locally, try the other common name.
 git() {
-  if [[ $1 == "checkout" && $# -eq 2 && ( $2 == "main" || $2 == "master" ) ]]; then
+  if [[ ( $1 == "checkout" || $1 == "switch" ) && $# -eq 2 && ( $2 == "main" || $2 == "master" ) ]]; then
     # Attempt checkout of the requested branch, hiding errors for now
-    if command git checkout "$2" 2>/dev/null; then
+    if command git "$1" "$2" 2>/dev/null; then
       return 0
     else
       # Checkout failed - see if the branch actually exists
       if command git rev-parse --verify --quiet "$2" >/dev/null 2>&1; then
         # Branch exists, so failure was due to something else (e.g., local changes)
         # Re-run checkout without suppressing output to show the real error
-        command git checkout "$2"
+        command git "$1" "$2"
         return $?
       else
         # Branch doesn't exist - try the other common default branch
@@ -192,7 +189,7 @@ git() {
           other="main"
         fi
         echo "Branch '$2' not found, trying '$other'..."
-        command git checkout "$other"
+        command git "$1" "$other"
         return $?
       fi
     fi
@@ -236,11 +233,65 @@ alias tmuxs=tmuxn
 alias plansl='plans --list'
 alias plansa='plans --status all'
 
-# Powerlevel10k.
-source $ZSH_CUSTOM/themes/powerlevel10k/powerlevel10k.zsh-theme
-# To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
-[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
-typeset -g POWERLEVEL9K_INSTANT_PROMPT=quiet
+# Prompt. Two lines, styled like the Powerlevel10k "lean" setup it replaces,
+# without p10k's gitstatus daemon (whose startup raced with new Ghostty windows
+# and sometimes left a plain prompt) or its instant prompt (which sometimes drew
+# the prompt twice).
+#   line 1: directory, git branch and state, background jobs, and the last
+#           command's time when it took 3s or more
+#   line 2: ❯, green after success and red after failure
+# Git state is one `git status` per prompt; outside a repo it returns at once.
+# Branch ⇣behind ⇡ahead ~conflicts +staged !unstaged ?untracked.
+zmodload zsh/datetime
+autoload -Uz add-zsh-hook
+setopt prompt_subst
+
+_prompt_git() {
+  local out line branch oid
+  local -i ahead=0 behind=0 staged=0 unstaged=0 untracked=0 conflicts=0
+  out=$(command git status --porcelain=v2 --branch 2>/dev/null) || return
+  for line in "${(@f)out}"; do
+    case $line in
+      ('# branch.head '*) branch=${line#\# branch.head } ;;
+      ('# branch.oid '*)  oid=${line#\# branch.oid } ;;
+      ('# branch.ab '*)   local -a ab=(${=${line#\# branch.ab }})
+                          ahead=${ab[1]#+}; behind=${ab[2]#-} ;;
+      ([12]' '*)          [[ ${line[3]} != . ]] && (( ++staged ))
+                          [[ ${line[4]} != . ]] && (( ++unstaged )) ;;
+      ('u '*)             (( ++conflicts )) ;;
+      ('? '*)             (( ++untracked )) ;;
+    esac
+  done
+  [[ $branch == '(detached)' ]] && branch="@${oid[1,8]}"
+  local s=" %F{76}${branch//\%/%%}"
+  (( behind ))    && s+=" ⇣$behind"
+  (( ahead ))     && s+=" ⇡$ahead"
+  (( conflicts )) && s+=" %F{196}~$conflicts"
+  (( staged ))    && s+=" %F{178}+$staged"
+  (( unstaged ))  && s+=" %F{178}!$unstaged"
+  (( untracked )) && s+=" %F{76}?$untracked"
+  print -rn -- "$s%f"
+}
+
+_prompt_preexec() { _prompt_start=$EPOCHREALTIME }
+
+_prompt_precmd() {
+  local took=''
+  if [[ -n $_prompt_start ]]; then
+    local -i t=$(( EPOCHREALTIME - _prompt_start ))
+    unset _prompt_start
+    if   (( t >= 3600 )); then took="$((t/3600))h $((t%3600/60))m $((t%60))s"
+    elif (( t >= 60 ));   then took="$((t/60))m $((t%60))s"
+    elif (( t >= 3 ));    then took="${t}s"
+    fi
+    [[ -n $took ]] && took=" %F{101}$took%f"
+  fi
+  _prompt_info="$(_prompt_git)%(1j. %F{70}✦%f.)$took"
+}
+
+add-zsh-hook preexec _prompt_preexec
+add-zsh-hook precmd _prompt_precmd
+PROMPT='%B%F{39}%~%f%b${_prompt_info}'$'\n''%(?.%F{76}.%F{196})❯%f '
 RPROMPT=''
 
 fi  # [[ -o interactive ]]
